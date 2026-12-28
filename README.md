@@ -48,6 +48,10 @@
 4. PoseAtlas 全图鉴多选浏览器 - style_mode - 选择match_source - 生成图将保留原画的风格， 选择photorealstic，生成图将呈现为真实照片感，选择anime_2d，生成图将呈现动漫感。
 5. 如果脸部，衣装，姿势都不选择，并且选择anime_2d，可以将真实照片动漫化。
 6. 增强提示词开关(可选) - 默认关闭，Node #61
+图像不清因为截图软件的问题
+![image](files/../asset/result.png)
+原图 ![image](files/../asset/anime_full_body_sample1.jpg)
+生成图 ![image](files/../asset/output.png)
 
 ## 姿势图鉴：英文名称直接含敏感词的代码（共 21 组）
 
