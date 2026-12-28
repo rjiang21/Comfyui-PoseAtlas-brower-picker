@@ -111,10 +111,39 @@ def main():
         assert "The sole character in <Picture 1> is <Subject 1>." in person_p
         assert "<Picture 4>" not in person_p
         assert "The empty background scene" in fusion_p and "only one person, <Subject 2>" in fusion_p
-        assert "rendering medium, linework, shading" in fusion_p
+        assert "surface texture" in fusion_p
         assert "<Subject 2> is fully preserved." in s4_prompt and "head tilt, viewing angle" in s4_prompt
         assert "<Subject 3> is an attribute transfer applied directly to <Subject 1>" in s4_prompt
-        assert "completely redrawn and restyled into <Subject 3>" in s4_prompt
+        assert "completely matched to <Subject 3>" in s4_prompt
+        # Verify style_mode strict isolation:
+        # 1) match_source must contain ZERO anime/drawing triggers AND ZERO photo triggers!
+        for prm_chk in (auto_p, bg_clean_p, person_p, fusion_p, s4_prompt):
+            low = prm_chk.lower()
+            for bad in ("linework", "shading", "redrawn", "artistic", "art style", "anime", "illustration", "cel ", "photograph", "dslr", "photorealistic"):
+                assert bad not in low, f"match_source leaked style trigger '{bad}' in: {prm_chk}"
+        # 2) photorealistic must include photographic cues and ZERO anime/drawing triggers!
+        r_photo = combo.load_combo(quality="full", portrait_id="f71f980dde3", costume_id="SPR-0001", pose_id="full_sexy_P001:front", style_mode="photorealistic")
+        for idx in (14, 17, 18, 19, 25):
+            low = r_photo[idx].lower()
+            assert "photographic" in low or "photograph" in low, f"photorealistic missing photo cue in slot {idx}: {r_photo[idx]}"
+            for bad in ("linework", "shading", "redrawn", "anime", "cel ", "illustration", "art style"):
+                assert bad not in low, f"photorealistic leaked anime trigger '{bad}' in slot {idx}: {r_photo[idx]}"
+        # 3) anime_2d must include 2D anime cues for BOTH character AND background scene, and ZERO photo triggers!
+        r_anime = combo.load_combo(quality="full", portrait_id="f71f980dde3", costume_id="SPR-0001", pose_id="full_sexy_P001:front", style_mode="anime_2d")
+        for idx in (14, 17, 18, 19, 25):
+            low = r_anime[idx].lower()
+            assert "2d anime" in low, f"anime_2d missing 2D anime cue in slot {idx}: {r_anime[idx]}"
+            for bad in ("photograph", "dslr", "photorealistic"):
+                assert bad not in low, f"anime_2d leaked photo trigger '{bad}' in slot {idx}: {r_anime[idx]}"
+        # Specifically verify anime_2d restyles background scene even when has_pose=False (must NOT say bg is fully preserved!)
+        assert "completely restyling the entire environment" in r_anime[17].lower()
+        assert "completely restyling the entire environment" in r_anime[19].lower()
+        r_anime_nopose = combo.load_combo(quality="full", portrait_id="f71f980dde3", costume_id="SPR-0001", pose_id="", style_mode="anime_2d")
+        assert "<Subject 4> is fully preserved." not in r_anime_nopose[14]
+        assert "completely restyling the entire environment" in r_anime_nopose[14].lower()
+        r_anime_empty = combo.load_combo(quality="full", portrait_id="", costume_id="", pose_id="", style_mode="anime_2d")
+        assert "<Subject 1> is fully preserved." not in r_anime_empty[14]
+        assert "2d anime" in r_anime_empty[14].lower()
         assert p_img1 is None and tuple(p_img2.shape) == (1, 192, 128, 3) and tuple(p_img3.shape) == (1, 128, 96, 3) and p_img4 is None
         assert p_aligned_out is not None and p_aligned_out.shape[1] % 32 == 0
 
@@ -217,7 +246,8 @@ def main():
                         prm_low = prm.lower()
                         for bad in (
                             "line-art", "mannequin", "sketch", "gray", "grey",
-                            "dslr", "real-life photograph", "photography",
+                            "dslr", "real-life photograph", "photography", "photorealistic",
+                            "linework", "shading", "redrawn", "artistic", "art style", "anime", "illustration",
                             "floating", "hovering", "second person", "duplicate", "two people", "other people",
                         ):
                             assert bad not in prm_low, f"Forbidden trigger '{bad}' in ({bg_mode},{p_id},{c_id},{z_id})"
