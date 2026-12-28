@@ -184,6 +184,10 @@ def main():
                             if z_id:
                                 assert "is partially preserved, keeping <Picture 1>'s environment" in prm
                                 assert "only one person" in prm_low and "sole person" in prm_low
+                                if p_id and c_id:
+                                    # All-3 case must merge into 4 Subjects (no hollow 5th ghost Subject!)
+                                    assert "<Subject 5>" not in prm
+                                    assert "The person in <Picture 2> is <Subject 1>." in prm
                             else:
                                 assert "is fully preserved." in prm
                         else:
@@ -193,7 +197,8 @@ def main():
                             assert "exact clothing" in prm_low or "exact same clothing" in prm_low
                         if z_id:
                             assert "s-curve stance" in prm_low and "front view" in prm_low
-                            assert "previous stance" in prm_low
+                            if not (p_id and c_id):
+                                assert "previous stance" in prm_low
                         if c_id:
                             assert "ivory" in prm_low and "knit" in prm_low
 

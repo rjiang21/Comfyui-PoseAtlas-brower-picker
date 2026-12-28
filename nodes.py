@@ -213,7 +213,66 @@ def _build_auto_prompt(
             "In the target image, only <Subject 1> appears on a clean neutral backdrop in the exact original visual style of <Picture 1>."
         )
 
-    # Case A: Portrait/face swap enabled -> promote <Picture 2> face to <Subject 1>
+    # Case A-All3: Portrait + Costume + Pose ALL selected ->
+    # The original person in <Picture 1> is wholly replaced (face, outfit, AND pose all change).
+    # Per MiniMax-H3's Subject grammar, a wholly replaced element must NOT get its own <Subject> token,
+    # otherwise <Subject 1> (face) and <Subject 2> (hollow body) split into 2 people.
+    if has_portrait and has_costume and has_pose:
+        defs = [
+            "The person in <Picture 2> is <Subject 1>.",
+            "The complete outfit in <Picture 3> is <Subject 2>.",
+            "The body posture of the figure in <Picture 4> is <Subject 3>.",
+        ]
+        bg_subj = None
+        if keep_scene:
+            bg_subj = "<Subject 4>"
+            defs.append("The surrounding background environment and visual art style of <Picture 1> is <Subject 4>.")
+
+        if keep_scene:
+            if is_duo:
+                overview = (
+                    "The target image shows <Subject 1> replacing the person from <Picture 1>, "
+                    "wearing <Subject 2> and adopting <Subject 3> inside <Subject 4>, in the exact original art style of <Picture 1>."
+                )
+            else:
+                overview = (
+                    "The target image shows only one person, <Subject 1>, replacing the person from <Picture 1>, "
+                    "wearing <Subject 2> and adopting <Subject 3> inside <Subject 4>, in the exact original art style of <Picture 1>."
+                )
+        else:
+            solo_prefix = "only one person, <Subject 1>," if not is_duo else "<Subject 1>"
+            overview = (
+                f"The target image shows {solo_prefix} wearing <Subject 2> and adopting <Subject 3> against a clean neutral backdrop, "
+                "with the background of <Picture 1> removed, in the exact original art style of <Picture 1>."
+            )
+
+        rels = [
+            "<Subject 1> is partially preserved, retaining <Picture 2>'s exact face, identity, and hairstyle while rendered with a slender body frame, natural bust proportions, natural head-to-shoulder ratio, and <Picture 1>'s exact art style.",
+            "<Subject 2> is an attribute transfer applied solely to <Subject 1>, refitted onto <Subject 1>'s slender frame in <Picture 1>'s art style.",
+            "<Subject 3> is an attribute transfer applied solely to <Subject 1>, transferring only the torso, arm, and leg posture of <Picture 4>.",
+        ]
+        if bg_subj:
+            rels.append(
+                "<Subject 4> is partially preserved, keeping <Picture 1>'s environment, lighting, perspective, and art style "
+                "while seamlessly filling the vacated spot where the person stood in <Picture 1> and supporting <Subject 1>'s new pose with contact shadows."
+            )
+
+        p3 = []
+        p_det = f": {pose_desc}" if pose_desc else ""
+        if keep_scene and not is_duo:
+            p3.append(
+                f"In the target image, <Subject 1> is the sole person in <Subject 4>, adopting <Picture 4>'s exact posture{p_det}."
+            )
+            p3.append(_grounding_clause(regime, "<Subject 1>", "<Subject 4>"))
+        else:
+            p3.append(f"In the target image, <Subject 1> adopts <Picture 4>'s exact posture{p_det}.")
+        if costume_desc:
+            p3.append(
+                f"<Subject 1> wears the complete outfit from <Picture 3> ({costume_desc}) rendered in the exact art style of <Picture 1>."
+            )
+        return " ".join(defs + [overview] + rels + p3)
+
+    # Case A: Portrait/face swap enabled (without all 3 simultaneously) -> promote <Picture 2> face to <Subject 1>
     if has_portrait:
         cloth_keep = "" if has_costume else ", exact clothing and accessories"
         pose_keep = "" if has_pose else ", body pose"
