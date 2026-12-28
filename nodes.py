@@ -105,6 +105,71 @@ def _describe_pose_en(pose_meta: Optional[Dict[str, Any]], override: str = "") -
     return ", ".join(parts)
 
 
+def _classify_pose_regime(pose_meta: Optional[Dict[str, Any]], pose_desc: str = "") -> str:
+    """Classify a pose into its physical ground-contact regime for scene grounding."""
+    if not pose_meta:
+        return "none"
+    series = (pose_meta.get("series") or "").strip()
+    if series == "duo":
+        return "duo"
+    if series == "upper":
+        return "upper"
+    g = (pose_desc or "").lower()
+    if any(w in g for w in ("lying", "supine", "prone", "shoulder stand", "plow inversion", "tucked inversion", "folded inversion")):
+        return "lying"
+    if any(w in g for w in ("kneeling", "all fours", "hands and knees", "reverse tabletop", "wheel bridge")):
+        return "kneeling_allfours"
+    if any(w in g for w in ("crouching", "squat")):
+        return "squatting"
+    if any(w in g for w in ("sitting", "seated", "w-sit", "split")):
+        return "sitting"
+    if "standing" in g:
+        return "standing"
+    cat = (pose_meta.get("category") or "").strip()
+    if any(k in cat for k in ("趴", "卧")):
+        return "lying"
+    if "跪" in cat:
+        return "kneeling_allfours"
+    if "蹲" in cat:
+        return "squatting"
+    if "坐" in cat:
+        return "sitting"
+    return "standing"
+
+
+def _grounding_clause(regime: str, char_ref: str, bg_subj: str) -> str:
+    """Return a concise pose-specific physical grounding & perspective clause for keep_scene mode (CFG=1.0 safe)."""
+    if regime == "lying":
+        return (
+            f"{char_ref} rests lowered flat onto the actual floor, ground, bed, or horizontal surface of {bg_subj} "
+            f"at matching perspective scale under gravity, casting grounded contact shadows underneath."
+        )
+    if regime == "sitting":
+        return (
+            f"{char_ref} sits lowered directly onto the actual floor, ground, bed, sofa, or seat of {bg_subj} "
+            f"at matching perspective scale, hips and legs bearing weight with grounded contact shadows underneath."
+        )
+    if regime == "kneeling_allfours":
+        return (
+            f"{char_ref} kneels lowered directly onto the actual floor, ground, or bed of {bg_subj} "
+            f"at matching perspective scale, knees and supporting limbs bearing weight with grounded contact shadows underneath."
+        )
+    if regime == "squatting":
+        return (
+            f"{char_ref} squats lowered to floor level in {bg_subj} at matching perspective scale, "
+            f"feet planted firmly on the real ground plane with grounded contact shadows beneath."
+        )
+    if regime == "upper":
+        return (
+            f"{char_ref} stays anchored at the same grounded position and perspective scale in {bg_subj} as <Picture 1>, "
+            f"updating only the upper body, arms, and head angle."
+        )
+    return (
+        f"{char_ref} stands at matching perspective scale in {bg_subj}, "
+        f"feet planted firmly on the real floor or ground plane with grounded contact shadows beneath."
+    )
+
+
 def _describe_costume_en(costume_meta: Optional[Dict[str, Any]]) -> str:
     """Turn PoseAtlas costume tags into a concrete English garment summary for Part 3."""
     if not costume_meta:
@@ -123,24 +188,26 @@ def _build_auto_prompt(
     pose_mode: str = "depth",
     pose_prompt_override: str = "",
 ) -> str:
-    """Build a concise (~85-120 word) native MiniMax-H3-Image <Picture N> / <Subject N> 3-part prompt.
-    Concise prompts avoid drowning <Picture 2>/<Picture 3> in repetitive <Picture 1> preservation text
-    when Enable PE? = false, while staying 100% style-agnostic (preserving 2D anime or photos alike)."""
+    """Build a concise native MiniMax-H3-Image <Picture N> / <Subject N> 3-part prompt.
+    Enforces single-person identity lock (assuming 1-person source photo) and pose-aware
+    physical grounding in keep_scene mode while staying 100% CFG=1.0-safe and style-agnostic."""
     keep_scene = background_mode != "clean_studio"
     pose_desc = _describe_pose_en(pose_meta, override=pose_prompt_override) if has_pose else ""
     costume_desc = _describe_costume_en(costume_meta) if has_costume else ""
+    regime = _classify_pose_regime(pose_meta, pose_desc) if has_pose else "none"
+    is_duo = regime == "duo"
 
     # Case 0: Nothing selected from PoseAtlas
     if not (has_portrait or has_costume or has_pose):
         if keep_scene:
             return (
-                "The character and scene in <Picture 1> is <Subject 1>. "
+                "The sole character and scene in <Picture 1> is <Subject 1>. "
                 "The target image faithfully preserves <Subject 1>. "
                 "<Subject 1> is fully preserved."
             )
         return (
-            "The character in <Picture 1> is <Subject 1>. "
-            "The target image isolates only <Subject 1> against a clean neutral backdrop, "
+            "The sole character in <Picture 1> is <Subject 1>. "
+            "The target image isolates only one person, <Subject 1>, against a clean neutral backdrop, "
             "with the background of <Picture 1> removed. "
             "<Subject 1> is fully preserved. "
             "In the target image, only <Subject 1> appears on a clean neutral backdrop in the exact original visual style of <Picture 1>."
@@ -152,7 +219,7 @@ def _build_auto_prompt(
         pose_keep = "" if has_pose else ", body pose"
         defs = [
             "The face, identity, and hairstyle of the person in <Picture 2> is <Subject 1>.",
-            f"The body below the neck, slender proportions, natural bust proportions{cloth_keep}{pose_keep}, and original visual style of the character in <Picture 1> is <Subject 2>.",
+            f"The body below the neck, slender proportions, natural bust proportions{cloth_keep}{pose_keep}, and original visual style of the sole character in <Picture 1> is <Subject 2>.",
         ]
         pic_idx = 3
         subj_idx = 3
@@ -168,55 +235,86 @@ def _build_auto_prompt(
         if has_pose:
             z_subj = f"<Subject {subj_idx}>"
             z_pic = f"<Picture {pic_idx}>"
-            defs.append(f"The full-body pose in {z_pic} is {z_subj}.")
+            defs.append(f"The body posture of the figure in {z_pic} is {z_subj}.")
             pic_idx += 1
             subj_idx += 1
         if keep_scene:
             bg_subj = f"<Subject {subj_idx}>"
-            defs.append(f"The background of <Picture 1> is {bg_subj}.")
+            defs.append(f"The surrounding background environment of <Picture 1> is {bg_subj}.")
 
         extras = []
         if c_subj:
             extras.append(f"wearing {c_subj}")
         if z_subj:
-            extras.append(f"reposed into {z_subj}")
+            extras.append(f"adopting {z_subj}")
         extra_str = f", {' and '.join(extras)}" if extras else ""
 
         if keep_scene:
-            overview = (
-                f"The target image shows the original head and face of <Picture 1> completely replaced by <Subject 1> "
-                f"onto <Subject 2>{extra_str}, inside {bg_subj}, in the exact original art style of <Picture 1>."
-            )
+            if is_duo:
+                overview = (
+                    f"The target image shows the original head and face of <Picture 1> completely replaced by <Subject 1> "
+                    f"onto <Subject 2>{extra_str}, inside {bg_subj}, in the exact original art style of <Picture 1>."
+                )
+            else:
+                overview = (
+                    f"The target image shows only one person — <Subject 1> completely replacing the original head and face of <Picture 1> "
+                    f"onto <Subject 2>{extra_str} — inside {bg_subj}, in the exact original art style of <Picture 1>."
+                )
         else:
+            solo_head = "only one person — " if not is_duo else ""
+            solo_tail = " —" if not is_duo else ""
             overview = (
-                f"The target image shows only the character with the original head and face of <Picture 1> completely replaced by <Subject 1> "
-                f"onto <Subject 2>{extra_str}, against a clean neutral backdrop with the background of <Picture 1> removed, in the exact original art style of <Picture 1>."
+                f"The target image shows {solo_head}<Subject 1> completely replacing the original head and face of <Picture 1> "
+                f"onto <Subject 2>{extra_str}{solo_tail} against a clean neutral backdrop with the background of <Picture 1> removed, "
+                f"in the exact original art style of <Picture 1>."
             )
 
         rels = [
-            "<Subject 1> is partially preserved, retaining the exact face and hairstyle from <Picture 2> while rescaled strictly to match the small natural head size, head-to-shoulder ratio, and neck width of <Picture 1> and rendered in the art style of <Picture 1>.",
+            "<Subject 1> is partially preserved, retaining <Picture 2>'s exact face and hairstyle rescaled to <Picture 1>'s small head size, neck width, and art style.",
         ]
         if not has_costume and not has_pose:
             rels.append("<Subject 2> is fully preserved.")
         else:
-            ch = [x for x in ("clothing" if c_subj else "", "the entire body pose, arms, and legs" if z_subj else "") if x]
-            keep_c = "" if c_subj else "exact clothing and accessories, "
+            ch = [x for x in ("clothing" if c_subj else "", "the entire body pose" if z_subj else "") if x]
+            keep_c = "" if c_subj else "exact clothing, "
             rels.append(
-                f"<Subject 2> is partially preserved, retaining {keep_c}slender body proportions, natural bust proportions, and original art style while completely changing {' and '.join(ch)}."
+                f"<Subject 2> is partially preserved, retaining {keep_c}slender proportions, natural bust proportions, and art style while completely changing {' and '.join(ch)}."
             )
         if c_subj:
-            rels.append(f"{c_subj} is an attribute transfer applied to <Subject 2>, refitted onto <Subject 2>'s slender frame in the art style of <Picture 1>.")
+            rels.append(
+                f"{c_subj} is an attribute transfer applied solely to <Subject 2>, refitted onto <Subject 2>'s slender frame in <Picture 1>'s art style."
+            )
         if z_subj:
-            rels.append(f"{z_subj} is a strong full-body pose transfer applied to <Subject 2>, replacing <Picture 1>'s stance with the exact torso angle, arm positions, and leg stance of {z_pic}.")
+            rels.append(
+                f"{z_subj} is an attribute transfer applied solely to <Subject 2>, transferring only the torso, arm, and leg posture of {z_pic}."
+            )
         if bg_subj:
-            rels.append(f"{bg_subj} is fully preserved.")
+            if has_pose:
+                rels.append(
+                    f"{bg_subj} is partially preserved, keeping <Picture 1>'s environment, lighting, and perspective while seamlessly filling the vacated spot behind <Subject 2> and supporting <Subject 2>'s new pose with contact shadows."
+                )
+            else:
+                rels.append(f"{bg_subj} is fully preserved.")
 
         p3 = []
         if z_subj:
             p_det = f": {pose_desc}" if pose_desc else ""
-            p3.append(f"In the target image, the character has completely moved out of <Picture 1>'s previous stance into the exact pose of {z_pic}{p_det}.")
+            if keep_scene and not is_duo:
+                p3.append(
+                    f"In the target image, this single character (<Subject 1> on <Subject 2>) is the sole person in {bg_subj}, "
+                    f"leaving <Picture 1>'s previous stance to adopt {z_pic}'s exact posture{p_det}."
+                )
+                p3.append(_grounding_clause(regime, "The character", bg_subj))
+            else:
+                p3.append(
+                    f"In the target image, the character moves out of <Picture 1>'s previous stance into {z_pic}'s exact posture{p_det}."
+                )
         else:
-            p3.append("In the target image, <Subject 1> fits strictly inside the original head dimensions and neck width above <Subject 2>.")
+            p3.append("In the target image, <Subject 1> fits strictly inside the original head size and neck width above <Subject 2>.")
+            if keep_scene:
+                p3.append(
+                    f"This single character remains the sole person in {bg_subj}, keeping <Picture 1>'s grounded stance and scale."
+                )
         if c_subj and costume_desc:
             p3.append(f"The character wears the complete outfit from {c_pic} ({costume_desc}) rendered in the exact art style of <Picture 1>.")
         elif not c_subj and z_subj:
@@ -226,7 +324,7 @@ def _build_auto_prompt(
         return " ".join(defs + [overview] + rels + p3)
 
     # Case B: Portrait is NOT replaced -> preserve <Picture 1>'s character identity as <Subject 1>
-    defs = ["The character in <Picture 1> is <Subject 1>."]
+    defs = ["The sole character in <Picture 1> is <Subject 1>."]
     pic_idx = 2
     subj_idx = 2
     c_subj = z_subj = bg_subj = None
@@ -241,27 +339,34 @@ def _build_auto_prompt(
     if has_pose:
         z_subj = f"<Subject {subj_idx}>"
         z_pic = f"<Picture {pic_idx}>"
-        defs.append(f"The full-body pose in {z_pic} is {z_subj}.")
+        defs.append(f"The body posture of the figure in {z_pic} is {z_subj}.")
         pic_idx += 1
         subj_idx += 1
     if keep_scene:
         bg_subj = f"<Subject {subj_idx}>"
-        defs.append(f"The background of <Picture 1> is {bg_subj}.")
+        defs.append(f"The surrounding background environment of <Picture 1> is {bg_subj}.")
 
     actions = []
     if c_subj:
         actions.append(f"wearing {c_subj}")
     if z_subj:
-        actions.append(f"reposed into {z_subj}")
+        actions.append(f"adopting {z_subj}")
 
     if keep_scene:
-        overview = (
-            f"The target image shows <Subject 1> {' and '.join(actions)} inside {bg_subj}, "
-            "keeping the exact original art style and rendering of <Picture 1>."
-        )
+        if is_duo:
+            overview = (
+                f"The target image shows <Subject 1> {' and '.join(actions)} inside {bg_subj}, "
+                "keeping the exact original art style and rendering of <Picture 1>."
+            )
+        else:
+            overview = (
+                f"The target image shows only one person, <Subject 1>, {' and '.join(actions)} inside {bg_subj}, "
+                "keeping the exact original art style and rendering of <Picture 1>."
+            )
     else:
+        solo_prefix = "only one person, <Subject 1>," if not is_duo else "<Subject 1>"
         overview = (
-            f"The target image shows only <Subject 1> {' and '.join(actions)} against a clean neutral backdrop, "
+            f"The target image shows {solo_prefix} {' and '.join(actions)} against a clean neutral backdrop, "
             "with the background of <Picture 1> removed, keeping the exact original art style and rendering of <Picture 1>."
         )
 
@@ -274,22 +379,44 @@ def _build_auto_prompt(
     if not z_subj:
         kept.append("original body pose")
     else:
-        changed.append("the entire body pose, torso angle, arm positions, and leg stance")
+        changed.append("the entire body pose")
 
     rels = [
         f"<Subject 1> is partially preserved, retaining {', '.join(kept)} while completely changing {' and '.join(changed)}.",
     ]
     if c_subj:
-        rels.append(f"{c_subj} is an attribute transfer applied to <Subject 1>, refitted onto <Subject 1>'s slender frame in the exact art style of <Picture 1>.")
+        rels.append(
+            f"{c_subj} is an attribute transfer applied solely to <Subject 1>, refitted onto <Subject 1>'s slender frame in <Picture 1>'s art style."
+        )
     if z_subj:
-        rels.append(f"{z_subj} is a strong full-body pose transfer applied to <Subject 1>, replacing <Picture 1>'s stance with the exact torso angle, arm positions, and leg stance of {z_pic}.")
+        rels.append(
+            f"{z_subj} is an attribute transfer applied solely to <Subject 1>, transferring only the torso, arm, and leg posture of {z_pic}."
+        )
     if bg_subj:
-        rels.append(f"{bg_subj} is fully preserved.")
+        if has_pose:
+            rels.append(
+                f"{bg_subj} is partially preserved, keeping <Picture 1>'s environment, lighting, and perspective while seamlessly filling the vacated spot behind <Subject 1> and supporting <Subject 1>'s new pose with contact shadows."
+            )
+        else:
+            rels.append(f"{bg_subj} is fully preserved.")
 
     p3 = []
     if z_subj:
         p_det = f": {pose_desc}" if pose_desc else ""
-        p3.append(f"In the target image, <Subject 1> has completely moved out of <Picture 1>'s previous stance into the exact pose of {z_pic}{p_det}.")
+        if keep_scene and not is_duo:
+            p3.append(
+                f"In the target image, <Subject 1> is the sole person in {bg_subj}, leaving <Picture 1>'s previous stance "
+                f"to adopt {z_pic}'s exact posture{p_det}."
+            )
+            p3.append(_grounding_clause(regime, "<Subject 1>", bg_subj))
+        else:
+            p3.append(
+                f"In the target image, <Subject 1> moves out of <Picture 1>'s previous stance into {z_pic}'s exact posture{p_det}."
+            )
+    elif keep_scene:
+        p3.append(
+            f"In the target image, <Subject 1> remains the sole person in {bg_subj}, keeping <Picture 1>'s grounded stance, body scale, and camera distance."
+        )
     if c_subj and costume_desc:
         p3.append(f"<Subject 1> wears the complete outfit from {c_pic} ({costume_desc}) rendered in the exact art style of <Picture 1>.")
     elif not c_subj and z_subj:

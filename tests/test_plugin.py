@@ -127,7 +127,8 @@ def main():
         assert "<Picture 3>" not in res_face_only[14]
         assert "in <Picture 2> is <Subject 1>" in res_face_only[14]
         assert "body below the neck" in res_face_only[14]
-        assert "completely replaced by <Subject 1>" in res_face_only[14]
+        assert "completely replacing the original head and face" in res_face_only[14]
+        assert "only one person" in res_face_only[14]
         assert "exact clothing" in res_face_only[14]
 
         # 3) Pose ONLY -> explicitly preserves <Picture 1>'s existing clothing while changing only posture!
@@ -138,6 +139,8 @@ def main():
         assert "<Picture 1>" in res_pose_only[14] and "<Picture 2>" in res_pose_only[14]
         assert "<Picture 3>" not in res_pose_only[14]
         assert "exact same clothing" in res_pose_only[14]
+        assert "only one person" in res_pose_only[14]
+        assert "<Subject 3> is partially preserved" in res_pose_only[14]
 
         # 4) Costume ONLY
         res_costume_only = combo.load_combo(quality="full", portrait_id="", costume_id="SPR-0001", pose_id="")
@@ -167,24 +170,51 @@ def main():
                         )
                         prm = r[14]
                         prm_low = prm.lower()
-                        for bad in ("line-art", "mannequin", "sketch", "gray", "grey", "dslr", "real-life photograph", "photography"):
+                        for bad in (
+                            "line-art", "mannequin", "sketch", "gray", "grey",
+                            "dslr", "real-life photograph", "photography",
+                            "floating", "hovering", "second person", "duplicate", "two people", "other people",
+                        ):
                             assert bad not in prm_low, f"Forbidden trigger '{bad}' in ({bg_mode},{p_id},{c_id},{z_id})"
                         slots_n = bool(p_id) + bool(c_id) + bool(z_id)
-                        max_words = 200 if slots_n <= 1 else (275 if slots_n == 2 else 315)
+                        max_words = 260 if slots_n <= 1 else (330 if slots_n == 2 else 370)
                         assert len(prm.split()) <= max_words, f"Prompt too bloated ({len(prm.split())} words): {prm}"
                         if bg_mode == "keep_scene":
-                            assert "is fully preserved." in prm
                             assert "removed" not in prm_low
+                            if z_id:
+                                assert "is partially preserved, keeping <Picture 1>'s environment" in prm
+                                assert "only one person" in prm_low and "sole person" in prm_low
+                            else:
+                                assert "is fully preserved." in prm
                         else:
                             assert "with the background of <picture 1> removed" in prm_low
-                            assert "The background location" not in prm
+                            assert "The surrounding background environment" not in prm
                         if not c_id and (p_id or z_id):
                             assert "exact clothing" in prm_low or "exact same clothing" in prm_low
                         if z_id:
                             assert "s-curve stance" in prm_low and "front view" in prm_low
-                            assert "moved out of <picture 1>'s previous stance" in prm_low
+                            assert "previous stance" in prm_low
                         if c_id:
                             assert "ivory" in prm_low and "knit" in prm_low
+
+        # Verify pose-aware physical grounding across all 6 solo pose regimes (including P046 lying!)
+        regime_samples = [
+            ("full_sexy_P001:front", "standing", "feet planted firmly"),
+            ("full_single_P061:front", "squatting", "squats lowered to floor level"),
+            ("full_sexy_P031:front", "kneeling_allfours", "kneels lowered directly onto"),
+            ("full_sexy_P016:front", "sitting", "sits lowered directly onto"),
+            ("full_sexy_P046:front", "lying", "rests lowered flat onto"),
+            ("upper80v2_P001:front", "upper", "stays anchored at the same grounded position"),
+        ]
+        for pid, expected_regime, expected_phrase in regime_samples:
+            pm = store.resolve_item("pose", pid)
+            pd = nodes_mod._describe_pose_en(pm)
+            assert nodes_mod._classify_pose_regime(pm, pd) == expected_regime, pid
+            prm = nodes_mod._build_auto_prompt(False, False, True, "keep_scene", None, pm)
+            assert expected_phrase in prm.lower(), f"{pid}: missing '{expected_phrase}' in {prm}"
+            assert "only one person" in prm.lower() and "sole person" in prm.lower()
+            if expected_regime == "lying":
+                assert "feet planted" not in prm.lower() and "stands at" not in prm.lower()
 
         # Verify 100% coverage of all 288 poses in pose_geometry.json with ZERO forbidden/sensitive trigger words!
         geom_map = nodes_mod._load_pose_geometry()
