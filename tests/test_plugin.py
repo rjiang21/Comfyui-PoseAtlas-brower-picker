@@ -101,7 +101,52 @@ def main():
             p_img, c_img, z_img, p_mask, c_mask, z_mask,
             info_str, c_tags, has_pose, pose_name, has_portrait, has_costume,
             ref2, ref3, auto_p, ref4,
+            use_decoupled, bg_clean_p, person_p, fusion_p,
+            p_img1, p_img2, p_img3, p_img4, use_s4, s4_prompt, p_aligned_out,
         ) = res
+        assert use_decoupled is True
+        assert use_s4 is True
+        assert "completely empty, uninhabited" in bg_clean_p
+        # All-3 decoupled Stage 2 runs the exact proven (source_image + costume + pose) 3-image pipeline, deferring face swap to Stage 4!
+        assert "The sole character in <Picture 1> is <Subject 1>." in person_p
+        assert "<Picture 4>" not in person_p
+        assert "The empty background scene" in fusion_p and "only one person, <Subject 2>" in fusion_p
+        assert "rendering medium, linework, shading" in fusion_p
+        assert "<Subject 2> is fully preserved." in s4_prompt and "head tilt, viewing angle" in s4_prompt
+        assert "<Subject 3> is an attribute transfer applied directly to <Subject 1>" in s4_prompt
+        assert "completely redrawn and restyled into <Subject 3>" in s4_prompt
+        assert p_img1 is None and tuple(p_img2.shape) == (1, 192, 128, 3) and tuple(p_img3.shape) == (1, 128, 96, 3) and p_img4 is None
+        assert p_aligned_out is not None and p_aligned_out.shape[1] % 32 == 0
+
+        # Verify decouple_mode routing across auto / always / off & clean_studio
+        import torch
+        dummy_src = torch.zeros((1, 160, 128, 3), dtype=torch.float32)
+        r_all3_src = combo.load_combo(quality="full", portrait_id="f71f980dde3", costume_id="SPR-0001", pose_id="full_sexy_P001:front", decouple_mode="auto", source_image=dummy_src)
+        assert r_all3_src[16] is True and r_all3_src[24] is True and r_all3_src[20] is dummy_src and tuple(r_all3_src[21].shape) == (1, 192, 128, 3) and tuple(r_all3_src[22].shape) == (1, 128, 96, 3) and r_all3_src[23] is None
+        r_cp = combo.load_combo(quality="full", portrait_id="", costume_id="SPR-0001", pose_id="full_sexy_P001:front", decouple_mode="auto", source_image=dummy_src)
+        assert r_cp[16] is True and r_cp[24] is False and r_cp[20] is dummy_src and tuple(r_cp[21].shape) == (1, 192, 128, 3) and tuple(r_cp[22].shape) == (1, 128, 96, 3) and r_cp[23] is None
+        r_no_pose = combo.load_combo(quality="full", portrait_id="f71f980dde3", costume_id="SPR-0001", pose_id="", decouple_mode="auto", source_image=dummy_src)
+        assert r_no_pose[16] is False
+        r_always = combo.load_combo(quality="full", portrait_id="f71f980dde3", costume_id="SPR-0001", pose_id="", decouple_mode="always", source_image=dummy_src)
+        assert r_always[16] is True
+        r_studio = combo.load_combo(quality="full", portrait_id="f71f980dde3", costume_id="SPR-0001", pose_id="full_sexy_P001:front", background_mode="clean_studio", decouple_mode="always", source_image=dummy_src)
+        assert r_studio[16] is False
+        r_off = combo.load_combo(quality="full", portrait_id="f71f980dde3", costume_id="SPR-0001", pose_id="full_sexy_P001:front", decouple_mode="off", source_image=dummy_src)
+        assert r_off[16] is False
+        # Verify Stage 3 fusion prompt has ZERO CFG=1.0 trigger words across all 6 pose regimes
+        for pid, expected_phrase in [
+            ("full_sexy_P001:front", "feet planted firmly"),
+            ("full_single_P061:front", "squats lowered to floor level"),
+            ("full_sexy_P031:front", "kneels lowered directly onto"),
+            ("full_sexy_P016:front", "sits lowered directly onto"),
+            ("full_sexy_P046:front", "rests lowered flat onto"),
+            ("upper80v2_P001:front", "placed naturally in the foreground"),
+        ]:
+            fp = nodes_mod._build_fusion_prompt(True, store.resolve_item("pose", pid))
+            fpl = fp.lower()
+            assert expected_phrase in fpl, f"Fusion missing '{expected_phrase}' for {pid}: {fp}"
+            for bad in ("floating", "hovering", "second person", "duplicate", "two people", "other people", "line-art", "mannequin", "sketch"):
+                assert bad not in fpl, f"Forbidden trigger '{bad}' in fusion prompt for {pid}"
         assert tuple(p_img.shape) == (1, 140, 112, 3)
         assert tuple(c_img.shape) == (1, 192, 128, 3)
         assert tuple(z_img.shape) == (1, 128, 96, 3)

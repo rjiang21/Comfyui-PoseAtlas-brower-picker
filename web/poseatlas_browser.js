@@ -1125,6 +1125,7 @@
     const wPose = findWidget(node, "pose_id");
     const wPoseMode = findWidget(node, "pose_mode");
     const wBgMode = findWidget(node, "background_mode");
+    const wDecouple = findWidget(node, "decouple_mode");
 
     const wrap = document.createElement("div");
     wrap.className = "pab-node-wrap";
@@ -1140,6 +1141,11 @@
         <select class="pab-select" data-quick-pm="1" title="姿势参考模式：3D 深度图 / 线稿">
           <option value="depth">姿势: 3D深度图</option>
           <option value="lineart">姿势: 线稿</option>
+        </select>
+        <select class="pab-select" data-quick-dc="1" title="背景与人物解耦：自动(换姿时启用3步融合) / 始终 / 关闭">
+          <option value="auto">解耦: 自动(换姿)</option>
+          <option value="always">解耦: 始终开启</option>
+          <option value="off">解耦: 关闭(直出)</option>
         </select>
       </div>
       <div class="pab-slots">
@@ -1166,6 +1172,7 @@
     const widgetMap = { portrait: wPortrait, costume: wCostume, pose: wPose };
     const quickBgSel = wrap.querySelector('[data-quick-bg="1"]');
     const quickPmSel = wrap.querySelector('[data-quick-pm="1"]');
+    const quickDcSel = wrap.querySelector('[data-quick-dc="1"]');
 
     if (quickBgSel) {
       quickBgSel.addEventListener("change", () => {
@@ -1177,10 +1184,16 @@
         setWidgetVal(wPoseMode, quickPmSel.value, node);
       });
     }
+    if (quickDcSel) {
+      quickDcSel.addEventListener("change", () => {
+        setWidgetVal(wDecouple, quickDcSel.value, node);
+      });
+    }
 
     function renderNodeCards() {
       if (quickBgSel && wBgMode) quickBgSel.value = String(wBgMode.value || "keep_scene");
       if (quickPmSel && wPoseMode) quickPmSel.value = String(wPoseMode.value || "depth");
+      if (quickDcSel && wDecouple) quickDcSel.value = String(wDecouple.value || "auto");
       for (const atlas of ["portrait", "costume", "pose"]) {
         const id = String(widgetMap[atlas]?.value || "").trim();
         const body = wrap.querySelector(`.pab-slot-body[data-open="${atlas}"]`);
@@ -1279,7 +1292,7 @@
     const MIN_H = 420;
     node.setSize([Math.max(MIN_W, node.size?.[0] || 0), Math.max(MIN_H, node.size?.[1] || 0)]);
 
-    for (const w of [wPortrait, wCostume, wPose, wQuality, wPoseMode, wBgMode]) {
+    for (const w of [wPortrait, wCostume, wPose, wQuality, wPoseMode, wBgMode, wDecouple]) {
       if (!w) continue;
       const orig = w.callback;
       w.callback = function (...args) {

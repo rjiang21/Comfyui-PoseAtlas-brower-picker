@@ -137,8 +137,8 @@ def _classify_pose_regime(pose_meta: Optional[Dict[str, Any]], pose_desc: str = 
     return "standing"
 
 
-def _grounding_clause(regime: str, char_ref: str, bg_subj: str) -> str:
-    """Return a concise pose-specific physical grounding & perspective clause for keep_scene mode (CFG=1.0 safe)."""
+def _grounding_clause(regime: str, char_ref: str, bg_subj: str, for_fusion: bool = False) -> str:
+    """Return a concise pose-specific physical grounding & perspective clause for keep_scene / fusion (CFG=1.0 safe)."""
     if regime == "lying":
         return (
             f"{char_ref} rests lowered flat onto the actual floor, ground, bed, or horizontal surface of {bg_subj} "
@@ -160,6 +160,11 @@ def _grounding_clause(regime: str, char_ref: str, bg_subj: str) -> str:
             f"feet planted firmly on the real ground plane with grounded contact shadows beneath."
         )
     if regime == "upper":
+        if for_fusion:
+            return (
+                f"{char_ref} is placed naturally in the foreground of {bg_subj} at realistic perspective scale "
+                f"with matching directional lighting and soft ambient shadows."
+            )
         return (
             f"{char_ref} stays anchored at the same grounded position and perspective scale in {bg_subj} as <Picture 1>, "
             f"updating only the upper body, arms, and head angle."
@@ -167,6 +172,114 @@ def _grounding_clause(regime: str, char_ref: str, bg_subj: str) -> str:
     return (
         f"{char_ref} stands at matching perspective scale in {bg_subj}, "
         f"feet planted firmly on the real floor or ground plane with grounded contact shadows beneath."
+    )
+
+
+def _build_bg_clean_prompt() -> str:
+    """Stage 1 (Decoupled): Remove the person from <Picture 1> to produce a 0-person empty background scene."""
+    return (
+        "The surrounding background environment, architecture, furniture, floor, lighting, camera framing, "
+        "and original visual art style of <Picture 1> is <Subject 1>. "
+        "The target image shows only the completely empty, uninhabited <Subject 1> with the person in <Picture 1> completely removed. "
+        "<Subject 1> is partially preserved, retaining the exact setting, furniture, floor plane, lighting, perspective, and art style of <Picture 1> "
+        "while seamlessly filling the vacated area with continuous matching walls, objects, and floor surface. "
+        "In the target image, <Subject 1> is a completely empty, quiet, uninhabited scene with clean uninterrupted floor and background surfaces."
+    )
+
+
+def _build_decoupled_person_prompt(
+    has_portrait: bool,
+    has_costume: bool,
+    has_pose: bool,
+    costume_meta: Optional[Dict[str, Any]] = None,
+    pose_meta: Optional[Dict[str, Any]] = None,
+    pose_mode: str = "depth",
+    pose_prompt_override: str = "",
+) -> str:
+    """Stage 2 (Decoupled): Generate ONLY 1 solo person on a clean neutral studio backdrop.
+    When all 3 (portrait + costume + pose) are selected, Stage 2 runs the proven 3-image
+    (source_image + costume + pose) pipeline to lock original art style, camera scale, and
+    physics identical to Test #3, deferring the pure 2-image face swap to Stage 4."""
+    effective_portrait = has_portrait and not (has_portrait and has_costume and has_pose)
+    return _build_auto_prompt(
+        has_portrait=effective_portrait,
+        has_costume=has_costume,
+        has_pose=has_pose,
+        background_mode="clean_studio",
+        costume_meta=costume_meta,
+        pose_meta=pose_meta,
+        pose_mode=pose_mode,
+        pose_prompt_override=pose_prompt_override,
+    )
+
+
+def _build_stage4_face_prompt() -> str:
+    """Stage 4 (Decoupled All-3): Pure 2-image face swap (<Picture 1>=physically grounded Stage 3 image,
+    <Picture 2>=portrait), locking body/outfit/pose/scene as fully preserved while applying an explicit
+    <Subject 3> art-style attribute transfer so <Picture 2>'s face is completely redrawn in <Picture 1>'s
+    exact rendering medium, linework, eye rendering, skin shading, and hair texture."""
+    return (
+        "The facial features, identity, and hairstyle shape of the person in <Picture 2> is <Subject 1>. "
+        "The body below the neck, clothing, body pose, grounded physical position, lighting, and background environment "
+        "of <Picture 1> is <Subject 2>. "
+        "The visual art style, artistic rendering medium, linework, eye rendering, skin shading, and hair texture "
+        "of the character in <Picture 1> is <Subject 3>. "
+        "The target image shows only one person — <Subject 1> completely redrawn and restyled into <Subject 3>, "
+        "replacing the original head and face of <Picture 1> onto <Subject 2>. "
+        "<Subject 1> is partially preserved, keeping <Picture 2>'s recognizable facial features and hairstyle shape "
+        "while completely restyled into <Subject 3> and rescaled strictly to match the small natural head size, "
+        "head tilt, viewing angle, gaze, neck width, and directional lighting of <Picture 1>. "
+        "<Subject 2> is fully preserved. "
+        "<Subject 3> is an attribute transfer applied directly to <Subject 1>, completely redrawing <Subject 1>'s face, "
+        "eyes, skin, and hair strictly in the exact artistic medium, linework, shading, color palette, and texture of <Picture 1>'s character. "
+        "In the target image, <Subject 1> is fully rendered in <Subject 3> so the head seamlessly matches the exact art style, "
+        "linework, and shading of <Subject 2>'s neck and body, fitting strictly inside the exact head dimensions and neck angle "
+        "above <Subject 2> with <Subject 2>'s pose, outfit, grounded contact, and background completely unchanged."
+    )
+
+
+def _build_fusion_prompt(
+    has_pose: bool,
+    pose_meta: Optional[Dict[str, Any]] = None,
+    pose_prompt_override: str = "",
+) -> str:
+    """Stage 3 (Decoupled): Physically ground the 1 solo person (<Picture 2>) into the 0-person empty scene (<Picture 1>),
+    strictly matching <Picture 1>'s exact visual art style, rendering medium, linework, shading, and lighting."""
+    pose_desc = _describe_pose_en(pose_meta, override=pose_prompt_override) if has_pose else ""
+    regime = _classify_pose_regime(pose_meta, pose_desc) if has_pose else "standing"
+    is_duo = regime == "duo"
+    ground = _grounding_clause(regime, "<Subject 2>", "<Subject 1>", for_fusion=True)
+    if is_duo:
+        subj2_def = "The characters in <Picture 2> are <Subject 2>."
+        overview = (
+            "The target image shows <Subject 2> placed naturally into the empty scene <Subject 1>, "
+            "completely rendered in the exact visual art style, rendering medium, linework, shading, and lighting of <Picture 1>."
+        )
+        p3_lead = (
+            "In the target image, <Subject 2> appears naturally inside <Subject 1>, keeping <Picture 2>'s exact pose and outfits "
+            "while rendered strictly in the exact artistic medium, linework, and shading of <Picture 1>."
+        )
+    else:
+        subj2_def = "The sole character in <Picture 2> is <Subject 2>."
+        overview = (
+            "The target image shows only one person, <Subject 2>, placed naturally into the empty scene <Subject 1>, "
+            "completely rendered in the exact visual art style, rendering medium, linework, shading, and lighting of <Picture 1>."
+        )
+        p3_lead = (
+            "In the target image, <Subject 2> is the sole person inside <Subject 1>, keeping <Picture 2>'s exact face, outfit, and pose "
+            "while rendered strictly in the exact artistic medium, linework, shading, and texture of <Picture 1>. "
+            + ground
+        )
+    return (
+        "The empty background scene, floor plane, lighting, perspective, and visual art style of <Picture 1> is <Subject 1>. "
+        f"{subj2_def} "
+        f"{overview} "
+        "<Subject 1> is partially preserved, retaining the exact empty environment, architecture, furniture, floor plane, lighting, perspective, "
+        "and rendering medium of <Picture 1> while receiving realistic contact shadows and natural occlusion beneath <Subject 2>. "
+        "<Subject 2> is partially preserved, retaining the exact face, hairstyle, slender body proportions, natural bust proportions, clothing, "
+        "and exact body pose of <Picture 2> while strictly matching <Picture 1>'s exact visual art style, rendering medium, linework, shading, "
+        "scale, directional lighting, and color tone. "
+        f"{p3_lead}"
     )
 
 
@@ -329,7 +442,7 @@ def _build_auto_prompt(
             )
 
         rels = [
-            "<Subject 1> is partially preserved, retaining <Picture 2>'s exact face and hairstyle rescaled to <Picture 1>'s small head size, neck width, and art style.",
+            "<Subject 1> is partially preserved, retaining <Picture 2>'s exact face and hairstyle rescaled to <Picture 1>'s small head size and neck width, and completely restyled into <Picture 1>'s exact visual art style, rendering medium, linework, and shading.",
         ]
         if not has_costume and not has_pose:
             rels.append("<Subject 2> is fully preserved.")
@@ -337,11 +450,11 @@ def _build_auto_prompt(
             ch = [x for x in ("clothing" if c_subj else "", "the entire body pose" if z_subj else "") if x]
             keep_c = "" if c_subj else "exact clothing, "
             rels.append(
-                f"<Subject 2> is partially preserved, retaining {keep_c}slender proportions, natural bust proportions, and art style while completely changing {' and '.join(ch)}."
+                f"<Subject 2> is partially preserved, retaining {keep_c}slender proportions, natural bust proportions, and exact rendering medium, linework, and art style while completely changing {' and '.join(ch)}."
             )
         if c_subj:
             rels.append(
-                f"{c_subj} is an attribute transfer applied solely to <Subject 2>, refitted onto <Subject 2>'s slender frame in <Picture 1>'s art style."
+                f"{c_subj} is an attribute transfer applied solely to <Subject 2>, refitted onto <Subject 2>'s slender frame and completely restyled into <Picture 1>'s exact art style, linework, and shading."
             )
         if z_subj:
             rels.append(
@@ -445,7 +558,7 @@ def _build_auto_prompt(
     ]
     if c_subj:
         rels.append(
-            f"{c_subj} is an attribute transfer applied solely to <Subject 1>, refitted onto <Subject 1>'s slender frame in <Picture 1>'s art style."
+            f"{c_subj} is an attribute transfer applied solely to <Subject 1>, refitted onto <Subject 1>'s slender frame and completely restyled into <Picture 1>'s exact rendering medium, linework, shading, and art style."
         )
     if z_subj:
         rels.append(
@@ -535,6 +648,17 @@ class PoseAtlasComboBrowser:
         "IMAGE",
         "STRING",
         "IMAGE",
+        "BOOLEAN",
+        "STRING",
+        "STRING",
+        "STRING",
+        "IMAGE",
+        "IMAGE",
+        "IMAGE",
+        "IMAGE",
+        "BOOLEAN",
+        "STRING",
+        "IMAGE",
     )
     RETURN_NAMES = (
         "portrait",
@@ -553,6 +677,17 @@ class PoseAtlasComboBrowser:
         "ref_image_3",
         "auto_prompt",
         "ref_image_4",
+        "use_decoupled",
+        "bg_clean_prompt",
+        "person_prompt",
+        "fusion_prompt",
+        "person_img_1",
+        "person_img_2",
+        "person_img_3",
+        "person_img_4",
+        "use_stage4_faceswap",
+        "stage4_face_prompt",
+        "portrait_aligned",
     )
 
     @classmethod
@@ -575,6 +710,14 @@ class PoseAtlasComboBrowser:
                         "tooltip": "可选：留空则自动使用内置 288 组纯几何动作词典；填入英文几何动作描述可临时覆盖当前姿势说明",
                     },
                 ),
+                "decouple_mode": (
+                    ["auto", "always", "off"],
+                    {
+                        "default": "auto",
+                        "tooltip": "背景与人物解耦融合模式：auto=保留场景且换姿势时自动启用3步解耦(彻底杜绝双人+优化物理落地)；always=keep_scene始终解耦；off=单步直出",
+                    },
+                ),
+                "source_image": ("IMAGE",),
             },
         }
 
@@ -588,8 +731,16 @@ class PoseAtlasComboBrowser:
         pose_mode="depth",
         background_mode="keep_scene",
         pose_prompt_override="",
+        decouple_mode="auto",
+        source_image=None,
     ):
-        return f"{quality}|{portrait_id}|{costume_id}|{pose_id}|{pose_mode}|{background_mode}|{pose_prompt_override}"
+        src_sig = ""
+        if source_image is not None:
+            try:
+                src_sig = f"|{tuple(source_image.shape)}:{float(source_image.mean()):.5f}"
+            except Exception:
+                src_sig = "|img"
+        return f"{quality}|{portrait_id}|{costume_id}|{pose_id}|{pose_mode}|{background_mode}|{pose_prompt_override}|{decouple_mode}{src_sig}"
 
     def load_combo(
         self,
@@ -600,6 +751,8 @@ class PoseAtlasComboBrowser:
         pose_mode: str = "depth",
         background_mode: str = "keep_scene",
         pose_prompt_override: str = "",
+        decouple_mode: str = "auto",
+        source_image: Optional[torch.Tensor] = None,
     ) -> Tuple[Any, ...]:
         store = get_store()
         p_img, p_mask, p_meta = store.load_tensor("portrait", portrait_id, quality=quality)
@@ -620,6 +773,7 @@ class PoseAtlasComboBrowser:
         has_pose = z_meta is not None
         has_portrait = p_meta is not None
         has_costume = c_meta is not None
+        has_any = has_portrait or has_costume or has_pose
         pose_name = ""
         if z_meta:
             pose_name = f"{z_meta.get('zh', '')}（{z_meta.get('category', '')}・{z_meta.get('angle_zh', '')}）"
@@ -627,12 +781,15 @@ class PoseAtlasComboBrowser:
         # Pack active PoseAtlas references sequentially into <Picture 2>, <Picture 3>, <Picture 4>
         # while <Picture 1> ALWAYS remains the user's uploaded base image (LoadImage):
         packed: list[torch.Tensor] = []
-        if has_portrait:
-            packed.append(_align_multiple(p_img, 32, max_side=1024))
-        if has_costume:
-            packed.append(_align_multiple(c_img, 32))
-        if has_pose:
-            packed.append(_align_multiple(z_img, 32))
+        p_aligned = _align_multiple(p_img, 32, max_side=1024) if has_portrait else None
+        c_aligned = _align_multiple(c_img, 32) if has_costume else None
+        z_aligned = _align_multiple(z_img, 32) if has_pose else None
+        if p_aligned is not None:
+            packed.append(p_aligned)
+        if c_aligned is not None:
+            packed.append(c_aligned)
+        if z_aligned is not None:
+            packed.append(z_aligned)
 
         ref_image_2: Optional[torch.Tensor] = packed[0] if len(packed) >= 1 else None
         ref_image_3: Optional[torch.Tensor] = packed[1] if len(packed) >= 2 else None
@@ -648,6 +805,47 @@ class PoseAtlasComboBrowser:
             pose_mode=pose_mode,
             pose_prompt_override=pose_prompt_override,
         )
+
+        # Decoupled 3-stage pipeline routing (Stage 1: Clean BG -> Stage 2: Clean Solo Person -> Stage 3: 2-Image Fusion)
+        keep_scene = background_mode != "clean_studio"
+        use_decoupled = bool(
+            keep_scene
+            and has_any
+            and (decouple_mode == "always" or (decouple_mode == "auto" and has_pose))
+        )
+        bg_clean_prompt = _build_bg_clean_prompt()
+        person_prompt = _build_decoupled_person_prompt(
+            has_portrait=has_portrait,
+            has_costume=has_costume,
+            has_pose=has_pose,
+            costume_meta=c_meta,
+            pose_meta=z_meta,
+            pose_mode=pose_mode,
+            pose_prompt_override=pose_prompt_override,
+        )
+        fusion_prompt = _build_fusion_prompt(
+            has_pose=has_pose,
+            pose_meta=z_meta,
+            pose_prompt_override=pose_prompt_override,
+        )
+
+        # Stage 2 image packing:
+        # When all 3 (portrait + costume + pose) are selected in decoupled mode, run the exact proven 3-image
+        # (source_image + costume + pose) pipeline through Stage 2 & Stage 3 so camera scale, art style, and
+        # physical grounding match Test #3 identically, then run pure 2-image face swap in Stage 4!
+        is_all3 = bool(has_portrait and has_costume and has_pose)
+        use_stage4_faceswap = bool(use_decoupled and is_all3)
+        stage4_face_prompt = _build_stage4_face_prompt()
+        if is_all3:
+            person_img_1 = source_image
+            person_img_2 = c_aligned
+            person_img_3 = z_aligned
+            person_img_4 = None
+        else:
+            person_img_1 = source_image
+            person_img_2 = ref_image_2
+            person_img_3 = ref_image_3
+            person_img_4 = ref_image_4
 
         return (
             p_img,
@@ -666,6 +864,17 @@ class PoseAtlasComboBrowser:
             ref_image_3,
             auto_prompt,
             ref_image_4,
+            use_decoupled,
+            bg_clean_prompt,
+            person_prompt,
+            fusion_prompt,
+            person_img_1,
+            person_img_2,
+            person_img_3,
+            person_img_4,
+            use_stage4_faceswap,
+            stage4_face_prompt,
+            p_aligned,
         )
 
 
