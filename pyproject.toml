@@ -1,0 +1,10 @@
+[project]
+name = "comfyui-poseatlas-browser"
+description = "Full-gallery visual asset browser and multi-select loader for HRuiCcc/RuiC-PoseAtlas (Costumes, Poses, Portraits) in ComfyUI."
+version = "1.0.0"
+license = { text = "MIT" }
+dependencies = ["Pillow", "numpy"]
+
+[tool.comfy]
+PublisherId = "poseatlas-browser"
+DisplayName = "ComfyUI PoseAtlas Browser"
